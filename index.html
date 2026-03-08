@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NKT Data Manager</title>
+
+<style>
+:root {
+  --primary: #1a9c5a;
+  --primary-light: #e7f5ee;
+  --border: #d9d9d9;
+  --bg: #f4f6f8;
+  --text: #222;
+}
+
+body {
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, Arial;
+  margin: 0;
+  padding: 12px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* ===============================
+   DROPDOWN
+   =============================== */
+select {
+  width: 100%;
+  padding: 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: white;
+  font-size: 15px;
+}
+
+/* ===============================
+   ACTION BUTTONS
+   =============================== */
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.actions button {
+  flex: 1;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: white;
+  font-size: 14px;
+}
+
+.actions button:last-child {
+  background: var(--primary);
+  color: white;
+  border: none;
+}
+
+.actions button:disabled {
+  opacity: 0.5;
+}
+
+/* ===============================
+   TABLE CONTAINER
+   =============================== */
+.table-wrapper {
+  flex: 1;
+  overflow-y: auto;
+  background: white;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  padding: 4px;
+}
+
+/* ===============================
+   TABLE BEAUTY (LOCKED)
+   =============================== */
+table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 1pt;
+}
+
+td {
+  border: 1px solid var(--border);
+  padding: 12px;
+  min-width: 80px;
+  font-size: 14px;
+  background: #fff;
+  border-radius: 6px;
+}
+
+td:active {
+  background: var(--primary-light);
+}
+
+td input {
+  width: 100%;
+  border: none;
+  padding: 12px;
+  font-size: 14px;
+  outline: none;
+  background: transparent;
+}
+</style>
+</head>
+
+<body>
+
+<select id="tabs"></select>
+
+<div class="actions">
+  <button onclick="addRow()">＋ Row</button>
+  <button onclick="addColumn()">＋ Column</button>
+  <button id="undoBtn" onclick="undo()" disabled>Undo</button>
+</div>
+
+<div class="table-wrapper">
+  <table id="grid"></table>
+</div>
+
+<script>
+// ─── SET YOUR GOOGLE SHEET URL HERE ───────────────────────────────────────────
+const FIXED_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1DcYyjC64MkTSyXAZPv6Q7W00kMJy_tSR3k5Q--Km0Ks/edit?gid=0#gid=0';
+// ──────────────────────────────────────────────────────────────────────────────
+
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbylUR2ixBi9jQo8gvsVZME6fpxoHZ6Vrbt9O6IAh3XpxWpKxzeGbuFfvBQDbkskkD6q/exec';
+
+const tabs = document.getElementById('tabs');
+const grid = document.getElementById('grid');
+const undoBtn = document.getElementById('undoBtn');
+
+let sheetId = '';
+let currentTab = '';
+let editing = false;
+
+const undoStack = [];
+
+/* Helpers */
+function extractSheetId(url) {
+  const m = url.match(/\/d\/([a-zA-Z0-9-_]+)/);
+  return m ? m[1] : '';
+}
+
+/* Tabs */
+async function loadTabs(selectTab = null) {
+  const r = await fetch(`${SCRIPT_URL}?action=tabs&sheetId=${sheetId}`);
+  const data = await r.json();
+
+  tabs.innerHTML = '';
+  data.sheets.forEach(s => tabs.add(new Option(s, s)));
+  tabs.add(new Option('+ Add new page', '__add__'));
+
+  if (selectTab) tabs.value = selectTab;
+  loadData();
+}
+
+/* Data */
+async function loadData() {
+  if (tabs.value === '__add__') {
+    const r = await fetch(SCRIPT_URL, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'addSheet', sheetId })
+    });
+    const res = await r.json();
+    return loadTabs(res.name);
+  }
+
+  currentTab = tabs.value;
+  const r = await fetch(`${SCRIPT_URL}?action=data&sheetId=${sheetId}&tab=${currentTab}`);
+  render((await r.json()).values);
+}
+
+/* Render */
+function render(values) {
+  grid.innerHTML = '';
+  values.forEach((r, ri) => {
+    const tr = document.createElement('tr');
+    r.forEach((c, ci) => {
+      const td = document.createElement('td');
+      td.textContent = c ?? '';
+      td.onclick = () => editCell(td, ri + 1, ci + 1);
+      tr.appendChild(td);
+    });
+    grid.appendChild(tr);
+  });
+}
+
+/* Inline edit */
+function editCell(td, row, col) {
+  if (editing) return;
+  editing = true;
+
+  const old = td.textContent;
+  td.innerHTML = `<input value="${old}">`;
+  const input = td.firstChild;
+
+  input.focus();
+  const len = input.value.length;
+  input.setSelectionRange(len, len);
+  input.scrollLeft = input.scrollWidth;
+
+  input.onblur = async () => {
+    const val = input.value;
+    td.textContent = val;
+    editing = false;
+
+    if (val !== old) {
+      undoStack.push({ tab: currentTab, row, col, value: old });
+      undoBtn.disabled = false;
+
+      await fetch(SCRIPT_URL, {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'updateCell',
+          sheetId,
+          tab: currentTab,
+          row,
+          col,
+          value: val
+        })
+      });
+    }
+  };
+}
+
+/* Undo */
+async function undo() {
+  if (!undoStack.length) return;
+
+  const last = undoStack.pop();
+  await fetch(SCRIPT_URL, {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'undoCell',
+      sheetId,
+      tab: last.tab,
+      row: last.row,
+      col: last.col,
+      value: last.value
+    })
+  });
+
+  undoBtn.disabled = !undoStack.length;
+  loadData();
+}
+
+/* Row / Column */
+function addRow() {
+  fetch(SCRIPT_URL, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'addRow', sheetId, tab: currentTab })
+  }).then(loadData);
+}
+
+function addColumn() {
+  fetch(SCRIPT_URL, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'addColumn', sheetId, tab: currentTab })
+  }).then(loadData);
+}
+
+/* Auto load on page open */
+window.onload = () => {
+  sheetId = extractSheetId(FIXED_SHEET_URL);
+  if (!sheetId) {
+    alert('Invalid FIXED_SHEET_URL — please update it in the script.');
+    return;
+  }
+  loadTabs();
+};
+
+tabs.onchange = loadData;
+</script>
+
+</body>
+</html>
